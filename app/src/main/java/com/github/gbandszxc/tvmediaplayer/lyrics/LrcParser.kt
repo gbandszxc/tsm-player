@@ -11,7 +11,7 @@ data class LrcTimeline(
 )
 
 object LrcParser {
-    private val timeTag = Regex("\\[(\\d{2}):(\\d{2})(?:\\.(\\d{1,3}))?]")
+    private val timeTag = Regex("\\[(\\d{1,4}):(\\d{2})(?:\\.(\\d{1,3}))?]")
     private val offsetTag = Regex("\\[offset:([+-]?\\d+)]", RegexOption.IGNORE_CASE)
 
     fun parseTimeline(content: String): LrcTimeline {

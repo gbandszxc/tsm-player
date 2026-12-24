@@ -24,6 +24,12 @@ data class SmbAudioMetadata(
 
 object SmbAudioMetadataProbe {
     private const val MP4_TAG_PROBE_BYTES = 8L * 1024 * 1024
+    private const val MP4_MOOV_MAX_BYTES = 32L * 1024 * 1024
+    private const val MP4_CONTAINER_HEADER_MAX_BYTES = 1024L * 1024
+    private val MP4_SUFFIXES = setOf("m4a", "mp4", "m4b", "aac", "alac")
+    private val MP4_TOP_LEVEL_BOX_TYPES = setOf(
+        "ftyp", "styp", "free", "skip", "wide", "moov", "mdat", "moof", "sidx",
+    )
     private const val OGG_TAG_PROBE_BYTES = 2L * 1024 * 1024
     private const val FLAC_MAX_METADATA_BYTES = 32L * 1024 * 1024
     private const val FLAC_POST_METADATA_AUDIO_BYTES = 16L * 1024
@@ -164,7 +170,24 @@ object SmbAudioMetadataProbe {
         return if (sourceSuffix == "wave") "wav" else sourceSuffix
     }
 
+    internal fun extractMetadataFromFile(file: File): SmbAudioMetadata? = extractMetadata(file)
+
+    internal fun isMp4Suffix(suffix: String): Boolean = suffix.lowercase() in MP4_SUFFIXES
+
     private fun extractMetadata(temp: File): SmbAudioMetadata? {
+        // MP4/M4A 先走轻量 ilst 解析：jaudiotagger 读取 fragmented MP4 的音轨信息会抛 NPE，
+        // 导致封面与内嵌歌词一并丢失；解析不到时再回退 jaudiotagger 兼容特殊封装。
+        if (isMp4Suffix(temp.extension)) {
+            Mp4TagExtractor.read(temp)?.takeUnless { it.isEmpty }?.let { tags ->
+                return SmbAudioMetadata(
+                    title = tags.title,
+                    artist = tags.artist,
+                    album = tags.album,
+                    lyrics = tags.lyrics,
+                    artworkData = tags.artworkData,
+                )
+            }
+        }
         val tag = runCatching { AudioFileIO.read(temp).tag }.getOrNull() ?: return null
         val title = tag.getFirst(FieldKey.TITLE).trim().ifBlank { null }
         val artist = tag.getFirst(FieldKey.ARTIST).trim().ifBlank { null }
@@ -217,10 +240,7 @@ object SmbAudioMetadataProbe {
 
             "wav", "wave" -> WavMetadataProbeCopier.copy(input, output, strictPartial)
 
-            "m4a", "mp4", "m4b", "aac", "alac" -> {
-                copyLimited(input, output, MP4_TAG_PROBE_BYTES)
-                true
-            }
+            "m4a", "mp4", "m4b", "aac", "alac" -> copyMp4MetadataRegion(input, output)
 
             "ogg", "opus" -> {
                 copyLimited(input, output, OGG_TAG_PROBE_BYTES)
@@ -234,6 +254,107 @@ object SmbAudioMetadataProbe {
                 }
             }
         }
+    }
+
+    /**
+     * MP4/M4A 快速探测：只复制元数据所在的 moov 盒（以及很小的 ftyp/styp 容器头），
+     * 通过 skip 跳过 mdat/moof 等音频数据。
+     * moov 可能位于文件头（faststart / fragmented MP4）或文件尾；SMB 流的 skip
+     * 仅移动读取指针而不产生网络传输，因此无需为了读取标签整首下载音频。
+     */
+    internal fun copyMp4MetadataRegion(input: InputStream, output: OutputStream): Boolean {
+        val firstHeader = readMp4BoxHeader(input) ?: return true
+        if (firstHeader.type !in MP4_TOP_LEVEL_BOX_TYPES) {
+            // 非 MP4 容器（例如裸 ADTS AAC），沿用有界头部复制
+            output.write(firstHeader.rawHeader)
+            val remaining = MP4_TAG_PROBE_BYTES - firstHeader.rawHeader.size
+            if (remaining > 0) copyLimited(input, output, remaining)
+            return true
+        }
+        var header: Mp4BoxHeader? = firstHeader
+        while (header != null) {
+            val box = header
+            if (box.size == 0L) {
+                if (box.type == "moov") {
+                    output.write(box.rawHeader)
+                    copyLimited(input, output, MP4_MOOV_MAX_BYTES)
+                }
+                return true
+            }
+            val payloadBytes = box.size - box.rawHeader.size
+            if (payloadBytes < 0) return true
+            when (box.type) {
+                "moov" -> {
+                    output.write(box.rawHeader)
+                    copyExactly(input, output, minOf(payloadBytes, MP4_MOOV_MAX_BYTES))
+                    return true
+                }
+
+                "ftyp", "styp" -> {
+                    if (box.size <= MP4_CONTAINER_HEADER_MAX_BYTES) {
+                        output.write(box.rawHeader)
+                        copyExactly(input, output, payloadBytes)
+                    } else if (!skipFully(input, payloadBytes)) {
+                        return true
+                    }
+                }
+
+                else -> if (!skipFully(input, payloadBytes)) return true
+            }
+            header = readMp4BoxHeader(input)
+        }
+        return true
+    }
+
+    private class Mp4BoxHeader(
+        val type: String,
+        val size: Long,
+        val rawHeader: ByteArray,
+    )
+
+    private fun readMp4BoxHeader(input: InputStream): Mp4BoxHeader? {
+        val head = ByteArray(8)
+        if (input.readFully(head) < 8) return null
+        val size32 = readUInt32(head, 0)
+        val type = fourCc(head, 4)
+        if (size32 == 1L) {
+            val ext = ByteArray(8)
+            if (input.readFully(ext) < 8) return null
+            val largeSize = readUInt64(ext, 0)
+            if (largeSize < 16) return null
+            return Mp4BoxHeader(type, largeSize, head + ext)
+        }
+        if (size32 == 0L) return Mp4BoxHeader(type, 0L, head)
+        if (size32 < 8) return null
+        return Mp4BoxHeader(type, size32, head)
+    }
+
+    private fun readUInt32(bytes: ByteArray, offset: Int): Long =
+        ((bytes[offset].toLong() and 0xFF) shl 24) or
+            ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
+            ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
+            (bytes[offset + 3].toLong() and 0xFF)
+
+    private fun readUInt64(bytes: ByteArray, offset: Int): Long =
+        (readUInt32(bytes, offset) shl 32) or readUInt32(bytes, offset + 4)
+
+    private fun fourCc(bytes: ByteArray, offset: Int): String =
+        String(bytes, offset, 4, Charsets.ISO_8859_1)
+
+    private fun skipFully(input: InputStream, bytes: Long): Boolean {
+        var remaining = bytes
+        val discard = ByteArray(8192)
+        while (remaining > 0) {
+            val skipped = runCatching { input.skip(remaining) }.getOrDefault(0L)
+            if (skipped > 0) {
+                remaining -= skipped
+                continue
+            }
+            val read = input.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
+            if (read <= 0) return false
+            remaining -= read
+        }
+        return true
     }
 
     private fun copyFlacMetadataRegion(

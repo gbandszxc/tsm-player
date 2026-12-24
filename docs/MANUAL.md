@@ -391,3 +391,11 @@ v3 已在 MuMu 走查：根目录（中性底）、Apple 目录列表、播放�
 2. **浏览页顶栏瘦身与密度倍增**：移除「播放控制」「文件浏览」冗余分区标题；NAS 根目录「连接管理」改为单行薄条；路径条与「刷新/排序/视图」工具栏合并为单行；左侧导轨收窄至 `52dp`（`20dp` 图标、`40dp` 行高、内容区左通道 `78dp`）。宫格卡片基准收至 `116dp`（960dp 宽 100% 缩放排 6 列，首屏可见 2 整行+露头），列表行收至 ~`40dp` 步距（首屏可见 9–10 行）。
 3. **设置/收藏/历史/弹窗/播放页同步收口**：设置页左栏收窄至 `196dp`（行高 `42dp`）、右栏条目收紧至 ~`58dp`（播放/备份/关于等分类一屏完整显示）；收藏页歌单宫格改用 `BrowserGridSizer` 动态多列并适配接近 1:1 封面比例，歌曲行操作按钮改用专用 `38×38dp`（`ui_list_action_button_size`）；历史页压缩头部三层间距至首屏 7–8 条；Modal 面板默认宽从 `720dp` 收至 `540dp`；播放页底栏 9 枚按钮 100% 缩放一屏直显。
 4. **全站业务 SVG 图标 Lucide 风格与尺寸统一**：全应用全部 27 枚业务 VectorDrawable（覆盖左导轨、播放页控制坞、浏览页文件夹/音频/视图切换、收藏页添加歌单/播放/删除、设置页关于 GitHub）已统一替换为 Lucide `24×24 / 2dp` 圆角描边风格；按钮与行图标统一使用 `@dimen/ui_button_icon_size`（`20dp`），宫格无封面占位留白使用 `@dimen/ui_grid_fallback_icon_padding`（`32dp`），收藏添加歌单卡片按 `20dp` 内边距等比收敛，并保持收起态胶囊的几何居中基准。
+
+## 20. M4A / fragmented MP4 元数据与内嵌歌词修复（2026-12-25）
+
+1. **背景**：部分 m4a（如 Bilibili XCoder 转码产物）是 fragmented MP4（`moov + mvex + sidx + moof/mdat`），jaudiotagger 3.0.1 的 `Mp4InfoReader` 读取音轨信息时会因声道信息缺失抛 `NullPointerException`，导致 `AudioFileIO.read` 整体失败，标题/歌手/专辑/封面/内嵌歌词全部丢失；旧探测在快速路径失败后还会回退整首复制，518MB 音频会占满缓存并长时间占用 SMB。
+2. **MP4 标签解析**：新增 `playback/Mp4TagExtractor`，直接解析 `moov/udta/meta/ilst` 盒（兼容 FullBox meta 与无 version/flags 的 meta），读取 `©nam / ©ART / aART / ©alb / ©lyr / covr`，不依赖音轨流信息；`SmbAudioMetadataProbe.extractMetadata` 对 `m4a/mp4/m4b/aac/alac` 优先走该解析器，解析不到时再回退 jaudiotagger。
+3. **MP4 快速探测**：`copyFastMetadataProbe` 对 MP4 系列改为 `copyMp4MetadataRegion`，只复制 `ftyp/styp` 与 `moov` 盒（上限 32MB），通过 `InputStream.skip`（SMB 流仅移动读取指针，不产生网络传输）跳过 `mdat/moof/sidx` 等音频数据，兼容 32/64 位盒长度与 `moov` 位于文件头或文件尾；实测 518MB 样本仅复制并读取 119,536 字节即解析出封面与歌词。
+4. **超长歌词时间戳**：`LrcParser` 时间标签分钟位从固定 2 位放宽为 1–4 位，修复 100 分钟以上音频（如 `[148:55.87]`）末尾歌词行被丢弃的问题。
+5. **测试**：新增 `Mp4TagExtractorTest`（fragmented moov 解析、moov 在尾部、64 位 mdat、仅复制 moov 且不读取音频数据、非 MP4 回退），补充 `LrcParserTest` 三位分钟用例；MuMu 模拟器实测封面、标题、歌手与内嵌歌词均正常显示。

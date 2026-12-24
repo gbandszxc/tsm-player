@@ -19,6 +19,22 @@ class LrcParserTest {
     }
 
     @Test
+    fun `parses long audio timestamps with three digit minutes`() {
+        val content = """
+            [00:07.66]前辈
+            [148:55.87]多听几次被治愈
+        """.trimIndent()
+
+        val timeline = LrcParser.parseTimeline(content)
+
+        assertEquals(2, timeline.lines.size)
+        assertEquals(7_660L, timeline.lines[0].timestampMs)
+        assertEquals("前辈", timeline.lines[0].text)
+        assertEquals((148 * 60 + 55) * 1000L + 870L, timeline.lines[1].timestampMs)
+        assertEquals("多听几次被治愈", timeline.lines[1].text)
+    }
+
+    @Test
     fun `finds current line with binary search`() {
         val lines = listOf(
             LyricLine(1000, "a"),
