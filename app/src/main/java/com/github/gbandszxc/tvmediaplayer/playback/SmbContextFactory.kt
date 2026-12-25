@@ -21,6 +21,16 @@ object SmbContextFactory {
     fun build(config: SmbConfig): CIFSContext =
         cache.getOrPut(config) { createContext(config) }
 
+    /**
+     * 淘汰指定配置对应的缓存连接池。路由器重启或网络断开后，池内旧的 TCP/SMB 会话
+     * 可能是半开死连接；重连前主动清理可强制下一次 open 重新建立会话。
+     * 注意：正在使用该 context 读取的 RAF 会随之中断，调用方需处于失败/重连路径。
+     */
+    fun evict(config: SmbConfig) {
+        val removed = cache.remove(config) ?: return
+        runCatching { removed.close() }
+    }
+
     private fun createContext(config: SmbConfig): CIFSContext {
         val properties = Properties().apply {
             setProperty("jcifs.smb.client.responseTimeout", "10000")

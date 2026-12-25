@@ -350,4 +350,7 @@
     <string name="smb_delete_connection_confirm_title">确认删除当前连接？</string>
     <string name="smb_delete_connection_confirm_message">会删除当前保存的 SMB 连接配置，并切换到其它已保存连接或未配置状态。</string>
     <string name="smb_deleted_connection">已删除当前连接</string>
+    <string name="playback_network_reconnecting">网络连接中断，正在自动重连…</string>
+    <string name="playback_network_recovered">网络已恢复，继续播放</string>
+    <string name="playback_network_reconnect_failed">网络连接未恢复，已暂停</string>
 </resources>

@@ -399,3 +399,20 @@ v3 已在 MuMu 走查：根目录（中性底）、Apple 目录列表、播放�
 3. **MP4 快速探测**：`copyFastMetadataProbe` 对 MP4 系列改为 `copyMp4MetadataRegion`，只复制 `ftyp/styp` 与 `moov` 盒（上限 32MB），通过 `InputStream.skip`（SMB 流仅移动读取指针，不产生网络传输）跳过 `mdat/moof/sidx` 等音频数据，兼容 32/64 位盒长度与 `moov` 位于文件头或文件尾；实测 518MB 样本仅复制并读取 119,536 字节即解析出封面与歌词。
 4. **超长歌词时间戳**：`LrcParser` 时间标签分钟位从固定 2 位放宽为 1–4 位，修复 100 分钟以上音频（如 `[148:55.87]`）末尾歌词行被丢弃的问题。
 5. **测试**：新增 `Mp4TagExtractorTest`（fragmented moov 解析、moov 在尾部、64 位 mdat、仅复制 moov 且不读取音频数据、非 MP4 回退），补充 `LrcParserTest` 三位分钟用例；MuMu 模拟器实测封面、标题、歌手与内嵌歌词均正常显示。
+
+## 21. SMB 断线自动恢复与网络重连提示（2026-12-25）
+
+1. **背景与根因**：此前路由器短暂重启导致 SMB 连接中断时，`SmbDataSource` 预读线程捕获异常后会投递 `EOF_SENTINEL`，消费侧 `poll(10s)` 超时也直接返回 `C.RESULT_END_OF_INPUT`，把网络故障伪装成“歌曲自然播完”，导致 Media3 的加载重试机制完全不触发（或直接切下一首）。同时 `open()` 阶段使用的是 Media3 默认 `DefaultLoadErrorHandlingPolicy`（仅线性退避 0/1/2s、共 3 次），无法覆盖一次路由器重启（通常 30~90 秒）。
+2. **读取异常如实抛出（`SmbPrefetchBuffer` / `SmbDataSource`）**：预读队列与消费读取从 `SmbDataSource` 抽离为内部类 `SmbPrefetchBuffer`（参数化 chunkSize / maxQueuedChunks / pollTimeoutMs，便于纯 JVM 测试）。底层读取异常、声明长度未读完却提前遇到 -1（文件被截断）、轮询超时（预读线程死亡或网络卡死）一律抛出 `IOException` 并保留原始 cause 链，绝不作为正常 EOF 返回；`open()` 重入前会先 `closeInternal` 清理旧世代预读线程与 RAF。
+3. **Media3 加载层重试（`SmbLoadErrorHandlingPolicy`）**：通过 `DefaultMediaSourceFactory(...).setLoadErrorHandlingPolicy(...)` 挂载到 `PlaybackService` 的 ExoPlayer。
+   - 可重试性由 `SmbRetryableErrorPolicy` 统一判断：超时、DNS 解析失败（`UnknownHostException`）、连接拒绝/重置、socket 断开、jcifs 传输异常及网络中断消息特征可重试；文件/路径不存在（含 `STATUS_OBJECT_NAME_NOT_FOUND` 等）、认证失败、`ParserException` 不自动重试，从而不会误触发收藏页/播放页的“移除失效歌曲”确认框。
+   - 退避参数：1s → 2s → 4s → 8s 封顶的指数退避 + ±20% 随机抖动，单次中断总时间窗口默认 180s（不以固定重试次数卡死，`minimumLoadableRetryCount` 提高到 40 仅作上界）。窗口耗尽返回 `C.TIME_UNSET`；连续处于 `STATE_READY` 且 `playWhenReady=true` 满 15 秒后调用 `resetWindow()` 重置预算。
+   - Media3 对已有点播文件在重试时会以 `DataSpec(position)` 从断点字节偏移重新 `open`，`SmbDataSource` 内 `raf.seek(dataSpec.position)` 对齐续播，不清空已缓冲样本、不重建队列。
+4. **网络恢复事件加速（`SmbNetworkRecoveryMonitor`）**：基于 `ConnectivityManager.NetworkCallback`（`NET_CAPABILITY_INTERNET` / `NET_CAPABILITY_VALIDATED`）维护网络代次 `StateFlow<Long>`（Manifest 已声明 `ACCESS_NETWORK_STATE`）。加载策略发现代次增加时把下一次重试延迟缩短到 800ms；协调器退避中的重连也会被网络恢复事件立即唤醒。该机制只作“加速器”，因为路由器只重启 WAN/SMB 而局域网链路未断时不一定回调，定时指数退避独立保底。
+5. **服务级兜底协调器（`SmbPlaybackRecoveryCoordinator`）**：负责 Media3 加载重试耗尽进入 `onPlayerError`（播放器 `STATE_IDLE`）后的恢复。
+   - 退避序列 2s → 5s → 10s → 20s → 30s（封顶 30s），总窗口默认 180s，单次重连等待 `STATE_READY` 超时 45s；重连前调用 `SmbContextFactory.evict(config)` 淘汰可能残留半开连接的旧 SMB 会话池，再执行 `seekTo(当前位置)` + `prepare()` + `play()`，保留队列、播放模式与睡眠定时。
+   - 只在 `playWhenReady=true` 时启动和继续；用户手动暂停、切歌、睡眠定时（先 pause 再 stop）会立即取消协程；恢复过程中进入 `STATE_READY`（如 Media3 内部重试已成功）会立即判定恢复成功并终止重复重连。
+   - 预算耗尽后执行 `pause()`、保存播放快照（确保下次“继续上次播放”仍能回到该位置）并发布 `GaveUp` 状态。
+6. **播放页交互（P1）**：服务与播放页通过进程内 `SmbPlaybackRecoveryStatus`（`StateFlow<SmbPlaybackRecoveryState>`）同步 Idle / Reconnecting / Recovered / GaveUp 状态。播放页 `onStart` 后收集该流，仅对当前曲目匹配的状态显示右上角既有样式的轻提示（重连中 / 已恢复 / 重连未恢复已暂停，中英文文案已同步），重连期间播放按钮保持暂停图标，按 OK 主动 `pause()` 取消自动恢复，不抢焦点、不用系统 Toast。
+7. **测试**：新增 `SmbRetryableErrorPolicyTest`、`SmbLoadErrorHandlingPolicyTest`、`SmbPrefetchBufferTest`、`SmbPlaybackRecoveryCoordinatorTest`，覆盖错误分类白名单、指数退避封顶与时间窗口、网络恢复事件加速、预读异常不假报 EOF、重开流续读、协调器退避/手动暂停取消/超预算放弃。注意尚未在真实物理路由器上做断网重启实测。
+

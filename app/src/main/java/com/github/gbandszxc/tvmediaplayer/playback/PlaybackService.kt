@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.datasource.DefaultDataSource
@@ -34,6 +35,10 @@ class PlaybackService : MediaSessionService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var sleepTimerJob: Job? = null
+    private var networkMonitorJob: Job? = null
+    private var recoveryCoordinator: SmbPlaybackRecoveryCoordinator? = null
+    private var loadErrorHandlingPolicy: SmbLoadErrorHandlingPolicy? = null
+    private var readyStabilityJob: Job? = null
     private lateinit var sleepTimerManager: SleepTimerManager
     private lateinit var sleepDeviceController: SleepDeviceController
     private val playHistoryRepository by lazy { PlayHistoryRepository(applicationContext) }
@@ -44,8 +49,30 @@ class PlaybackService : MediaSessionService() {
      */
     private val snapshotListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            recoveryCoordinator?.onMediaItemTransition()
             saveSnapshotFromPlayer()
             recordHistory(mediaItem)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = mediaSession?.player ?: return
+            if (playbackState == Player.STATE_READY && player.playWhenReady) {
+                recoveryCoordinator?.onPlaybackReady()
+                scheduleStablePlaybackReset(player)
+            } else {
+                readyStabilityJob?.cancel()
+                readyStabilityJob = null
+            }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady) {
+                recoveryCoordinator?.onUserPaused()
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            recoveryCoordinator?.onPlayerError(error)
         }
     }
 
@@ -55,9 +82,14 @@ class PlaybackService : MediaSessionService() {
         sleepDeviceController = SleepDeviceController(this)
         startSleepTimerChecker()
 
+        SmbNetworkRecoveryMonitor.ensureStarted(this)
+        SmbPlaybackRecoveryStatus.reset()
+
+        val loadPolicy = SmbLoadErrorHandlingPolicy()
+        loadErrorHandlingPolicy = loadPolicy
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(this, SmbDataSource.Factory { PlaybackConfigStore.current() })
-        )
+        ).setLoadErrorHandlingPolicy(loadPolicy)
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
@@ -75,6 +107,73 @@ class PlaybackService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(buildSessionActivity())
             .build()
+
+        val coordinator = SmbPlaybackRecoveryCoordinator(
+            scope = serviceScope,
+            callbacks = object : SmbPlaybackRecoveryCoordinator.Callbacks {
+                override fun currentPlayback(): SmbPlaybackRecoveryCoordinator.PlaybackSnapshot? {
+                    val currentPlayer = mediaSession?.player ?: return null
+                    val item = currentPlayer.currentMediaItem ?: return null
+                    val key = item.localConfiguration?.uri?.toString() ?: item.mediaId
+                    if (key.isBlank()) return null
+                    return SmbPlaybackRecoveryCoordinator.PlaybackSnapshot(
+                        mediaKey = key,
+                        index = currentPlayer.currentMediaItemIndex,
+                        positionMs = currentPlayer.currentPosition.coerceAtLeast(0L),
+                        playWhenReady = currentPlayer.playWhenReady,
+                    )
+                }
+
+                override fun performReconnect(snapshot: SmbPlaybackRecoveryCoordinator.PlaybackSnapshot) {
+                    val currentPlayer = mediaSession?.player ?: return
+                    val item = currentPlayer.currentMediaItem ?: return
+                    val currentKey = item.localConfiguration?.uri?.toString() ?: item.mediaId
+                    if (currentKey != snapshot.mediaKey || !currentPlayer.playWhenReady) return
+                    // 淘汰可能已失效的旧 SMB 会话池，让这次重连走全新 TCP/SMB 握手
+                    PlaybackConfigStore.current().takeIf { it.host.isNotBlank() }?.let(SmbContextFactory::evict)
+                    currentPlayer.seekTo(snapshot.positionMs)
+                    currentPlayer.prepare()
+                    currentPlayer.play()
+                }
+
+                override fun onGaveUp() {
+                    val currentPlayer = mediaSession?.player ?: return
+                    currentPlayer.pause()
+                    saveSnapshotFromPlayer(immediate = true)
+                }
+            }
+        )
+        recoveryCoordinator = coordinator
+
+        networkMonitorJob = serviceScope.launch {
+            var lastGeneration = SmbNetworkRecoveryMonitor.generation.value
+            SmbNetworkRecoveryMonitor.generation.collect { generation ->
+                if (generation != lastGeneration) {
+                    lastGeneration = generation
+                    coordinator.notifyNetworkRecovered()
+                }
+            }
+        }
+    }
+
+    /**
+     * 连续处于 STATE_READY 且播放意图为真满 15 秒后，重置 Media3 加载重试时间窗口。
+     * 避免刚连上 1 秒又抖断时被当成“同一次未恢复的中断”继承已耗尽的重试预算。
+     */
+    private fun scheduleStablePlaybackReset(player: Player) {
+        if (readyStabilityJob?.isActive == true) return
+        val mediaIdAtStart = player.currentMediaItem?.mediaId
+        readyStabilityJob = serviceScope.launch {
+            delay(STABLE_PLAYBACK_RESET_DELAY_MS)
+            val current = mediaSession?.player
+            if (current != null &&
+                current.playbackState == Player.STATE_READY &&
+                current.playWhenReady &&
+                current.currentMediaItem?.mediaId == mediaIdAtStart
+            ) {
+                loadErrorHandlingPolicy?.resetWindow()
+            }
+        }
     }
 
     private fun saveSnapshotFromPlayer(immediate: Boolean = false) {
@@ -170,6 +269,12 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         sleepTimerJob?.cancel()
+        networkMonitorJob?.cancel()
+        readyStabilityJob?.cancel()
+        recoveryCoordinator?.dispose()
+        recoveryCoordinator = null
+        SmbNetworkRecoveryMonitor.stop()
+        SmbPlaybackRecoveryStatus.reset()
         serviceScope.coroutineContext.cancelChildren()
         mediaSession?.run {
             player.release()
@@ -193,5 +298,6 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         private const val SLEEP_TIMER_CHECK_INTERVAL_MS = 30_000L
+        private const val STABLE_PLAYBACK_RESET_DELAY_MS = 15_000L
     }
 }

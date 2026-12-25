@@ -13,6 +13,14 @@ object SmbDataSourceOpenFailurePolicy {
         }
     }
 
+    /**
+     * 将流读取/预读异常统一包装为 IOException，并保留原始 cause 链供重试策略与失效歌曲策略识别。
+     */
+    fun asStreamIOException(message: String, cause: Throwable? = null): IOException {
+        if (cause is IOException && cause.message?.startsWith(message) == true) return cause
+        return if (cause != null) IOException(message, cause) else IOException(message)
+    }
+
     fun isFileNotFound(failure: Throwable): Boolean =
         failure.causeChain().any { throwable ->
             throwable is FileNotFoundException || throwable.message.isFileNotFoundMessage()

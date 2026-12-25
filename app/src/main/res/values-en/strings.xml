@@ -350,4 +350,7 @@
     <string name="smb_delete_connection_confirm_title">Delete current connection?</string>
     <string name="smb_delete_connection_confirm_message">This deletes the saved SMB connection and switches to another saved connection or the unconfigured state.</string>
     <string name="smb_deleted_connection">Current connection deleted</string>
+    <string name="playback_network_reconnecting">Connection lost. Reconnecting…</string>
+    <string name="playback_network_recovered">Connection restored. Resuming playback</string>
+    <string name="playback_network_reconnect_failed">Connection could not be restored. Playback paused</string>
 </resources>

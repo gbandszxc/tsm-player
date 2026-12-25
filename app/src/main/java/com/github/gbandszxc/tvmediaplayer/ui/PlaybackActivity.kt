@@ -65,6 +65,8 @@ import com.github.gbandszxc.tvmediaplayer.playback.PlaybackLyricsCache
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackService
 import com.github.gbandszxc.tvmediaplayer.playback.LastPlaybackStore
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackLocationResolver
+import com.github.gbandszxc.tvmediaplayer.playback.SmbPlaybackRecoveryState
+import com.github.gbandszxc.tvmediaplayer.playback.SmbPlaybackRecoveryStatus
 import com.github.gbandszxc.tvmediaplayer.playback.SmbAudioMetadataProbe
 import com.github.gbandszxc.tvmediaplayer.playback.SmbContextFactory
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepTimerManager
@@ -112,6 +114,8 @@ class PlaybackActivity : BaseActivity() {
     private var progressJob: Job? = null
     private var seekIdleCommitJob: Job? = null
     private var playbackToastJob: Job? = null
+    private var networkStatusJob: Job? = null
+    private var networkReconnecting: Boolean = false
     private var lyricsScrollAnimator: ObjectAnimator? = null
     private var playerProgressHoldUntilMs: Long = 0L
     private val playbackSeekController = PlaybackSeekController()
@@ -199,6 +203,14 @@ class PlaybackActivity : BaseActivity() {
         override fun onPlayerError(error: PlaybackException) {
             if (!FavoriteInvalidTrackPolicy.shouldOfferRemoval(error)) return
             confirmRemoveInvalidFavoriteTrack()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // 用户手动暂停/取消时立即隐藏重连轻提示
+            if (!playWhenReady && networkReconnecting) {
+                networkReconnecting = false
+                mediaController?.let(::renderPlayerState)
+            }
         }
     }
 
@@ -358,7 +370,7 @@ class PlaybackActivity : BaseActivity() {
         btnPrevious.setOnClickListener { mediaController?.seekToPreviousMediaItem() }
         btnPlayPause.setOnClickListener {
             val controller = mediaController ?: return@setOnClickListener
-            if (controller.isPlaying) controller.pause() else controller.play()
+            if (controller.isPlaying || networkReconnecting || controller.playWhenReady) controller.pause() else controller.play()
             renderPlayerState(controller)
         }
         btnNext.setOnClickListener { mediaController?.seekToNextMediaItem() }
@@ -523,6 +535,7 @@ class PlaybackActivity : BaseActivity() {
                 controller.addListener(playerListener)
                 updatePlaybackModeFromPlayer(controller)
                 renderPlayerState(controller)
+                observeNetworkRecoveryStatus(controller)
                 startProgressTicker()
             },
             MoreExecutors.directExecutor()
@@ -533,7 +546,7 @@ class PlaybackActivity : BaseActivity() {
         updatePlaybackModeFromPlayer(player)
         renderTrackInfo(player)
         refreshFavoriteState()
-        renderPlayPauseButton(player.isPlaying)
+        renderPlayPauseButton(player.isPlaying || (networkReconnecting && player.playWhenReady))
         ambientBackdrop?.setBreathing(player.isPlaying)
         setFullscreenBlurBreathing(layoutArtworkFullscreen.visibility == View.VISIBLE && player.isPlaying)
 
@@ -882,6 +895,54 @@ class PlaybackActivity : BaseActivity() {
         }
         // 图标与文字都就位后再测量展开宽度；单行约束保证中间帧不改变按钮高度。
         UiMotion.animateWidthTo(button, targetWidth, expand = expanded)
+    }
+
+    private fun observeNetworkRecoveryStatus(controller: MediaController) {
+        networkStatusJob?.cancel()
+        networkStatusJob = lifecycleScope.launch {
+            SmbPlaybackRecoveryStatus.state.collect { status ->
+                val mediaItem = controller.currentMediaItem ?: return@collect
+                val mediaKey = mediaItem.localConfiguration?.uri?.toString() ?: mediaItem.mediaId
+                when (status) {
+                    is SmbPlaybackRecoveryState.Reconnecting -> {
+                        if (status.mediaKey == mediaKey && controller.playWhenReady) {
+                            val wasReconnecting = networkReconnecting
+                            networkReconnecting = true
+                            if (!wasReconnecting) {
+                                showPlaybackToast(getString(R.string.playback_network_reconnecting))
+                            }
+                            renderPlayerState(controller)
+                        }
+                    }
+                    is SmbPlaybackRecoveryState.Recovered -> {
+                        if (status.mediaKey == mediaKey) {
+                            val wasReconnecting = networkReconnecting
+                            networkReconnecting = false
+                            if (wasReconnecting) {
+                                showPlaybackToast(getString(R.string.playback_network_recovered))
+                            }
+                            renderPlayerState(controller)
+                        }
+                    }
+                    is SmbPlaybackRecoveryState.GaveUp -> {
+                        if (status.mediaKey == mediaKey) {
+                            val wasReconnecting = networkReconnecting
+                            networkReconnecting = false
+                            if (wasReconnecting) {
+                                showPlaybackToast(getString(R.string.playback_network_reconnect_failed))
+                            }
+                            renderPlayerState(controller)
+                        }
+                    }
+                    SmbPlaybackRecoveryState.Idle -> {
+                        if (networkReconnecting) {
+                            networkReconnecting = false
+                            renderPlayerState(controller)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun showPlaybackToast(message: String) {
@@ -1868,6 +1929,9 @@ class PlaybackActivity : BaseActivity() {
     }
 
     private fun releaseController() {
+        networkStatusJob?.cancel()
+        networkStatusJob = null
+        networkReconnecting = false
         playbackToastJob?.cancel()
         playbackToastJob = null
         tvPlaybackToast.visibility = View.GONE
