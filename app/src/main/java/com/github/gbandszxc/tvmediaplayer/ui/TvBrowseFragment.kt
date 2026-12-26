@@ -1557,20 +1557,11 @@ class TvBrowseFragment : Fragment() {
             return
         }
 
-        val config = viewModel.state.value.config
-        PlaybackConfigStore.update(config)
-
         lifecycleScope.launch {
             runCatching {
                 val request = LastPlaybackResumeBuilder.fromSnapshot(snapshot)
                     ?: error(getString(R.string.browser_last_queue_empty))
-                controller.repeatMode = Player.REPEAT_MODE_OFF
-                controller.setShuffleModeEnabled(false)
-                controller.setMediaItems(request.mediaItems, request.startIndex, request.positionMs)
-                controller.prepare()
-                if (request.playWhenReady) {
-                    controller.play()
-                }
+                request.start(controller, snapshot.sourceConfig ?: viewModel.state.value.config)
             }.onSuccess {
                 startActivity(Intent(requireContext(), PlaybackActivity::class.java))
             }.onFailure { ex ->

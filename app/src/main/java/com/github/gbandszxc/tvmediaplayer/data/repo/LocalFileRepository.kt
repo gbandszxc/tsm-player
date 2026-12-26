@@ -6,6 +6,10 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private val AUDIO_EXTENSIONS = setOf("mp3", "flac", "aac", "m4a", "wav", "ogg")
+
+internal fun isAudioFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
+
 class LocalFileRepository {
     suspend fun list(path: String): List<SmbEntry> = withContext(Dispatchers.IO) {
         val root = Environment.getExternalStorageDirectory().canonicalFile
@@ -39,9 +43,4 @@ class LocalFileRepository {
         }
     }
 
-    private fun isAudioFile(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
-
-    private companion object {
-        val AUDIO_EXTENSIONS = setOf("mp3", "flac", "aac", "m4a", "wav", "ogg")
-    }
 }

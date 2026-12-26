@@ -74,16 +74,6 @@ class JcifsSmbRepository : SmbRepository {
         }
     }
 
-    private fun isAudioFile(name: String): Boolean {
-        val lower = name.lowercase()
-        return lower.endsWith(".mp3") ||
-            lower.endsWith(".flac") ||
-            lower.endsWith(".aac") ||
-            lower.endsWith(".m4a") ||
-            lower.endsWith(".wav") ||
-            lower.endsWith(".ogg")
-    }
-
     private fun combinePath(base: String, child: String): String =
         if (base.isBlank()) child else "$base/$child"
 

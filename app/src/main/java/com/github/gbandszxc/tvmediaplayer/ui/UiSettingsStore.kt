@@ -2,6 +2,8 @@ package com.github.gbandszxc.tvmediaplayer.ui
 
 import android.content.Context
 import com.github.gbandszxc.tvmediaplayer.data.db.AppSettingsDbStore
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
 
 object UiSettingsStore {
     private const val PREF_NAME = "ui_settings"
@@ -11,6 +13,7 @@ object UiSettingsStore {
     private const val KEY_FULLSCREEN_LYRICS_FONT_SP = "fullscreen_lyrics_font_sp"
     private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
     private const val KEY_REMEMBER_LAST_PLAYBACK = "remember_last_playback"
+    private const val KEY_AUTO_RESUME = "auto_resume"
     private const val KEY_PLAYBACK_LYRICS_LINE_SPACING = "playback_lyrics_line_spacing"
     private const val KEY_FULLSCREEN_LYRICS_LINE_SPACING = "fullscreen_lyrics_line_spacing"
     private const val KEY_SLEEP_ADMIN_PROMPT_SHOWN = "sleep_admin_prompt_shown"
@@ -100,7 +103,25 @@ object UiSettingsStore {
     }
 
     fun setRememberLastPlayback(context: Context, enabled: Boolean) {
-        db(context).putBoolean(dbKey(KEY_REMEMBER_LAST_PLAYBACK), enabled)
+        val settings = db(context)
+        settings.inTransaction {
+            settings.putBoolean(dbKey(KEY_REMEMBER_LAST_PLAYBACK), enabled)
+            if (!enabled) settings.remove(dbKey(KEY_AUTO_RESUME))
+        }
+        if (!enabled) BootCompletedReceiver.setEnabled(context, false)
+    }
+
+    fun autoResumeMode(context: Context): AutoResumeMode {
+        if (!rememberLastPlayback(context)) return AutoResumeMode.OFF
+        val value = db(context).getString(dbKey(KEY_AUTO_RESUME))
+        return AutoResumeMode.entries.firstOrNull { it.name == value } ?: AutoResumeMode.OFF
+    }
+
+    fun setAutoResumeMode(context: Context, mode: AutoResumeMode): Boolean {
+        if (mode != AutoResumeMode.OFF && !rememberLastPlayback(context)) return false
+        if (!BootCompletedReceiver.setEnabled(context, mode == AutoResumeMode.BOOT)) return false
+        db(context).putString(dbKey(KEY_AUTO_RESUME), mode.name)
+        return true
     }
 
     fun playbackLyricsLineSpacing(context: Context): Float {

@@ -3,6 +3,9 @@ package com.github.gbandszxc.tvmediaplayer.backup
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.github.gbandszxc.tvmediaplayer.favorites.FavoritesDbHelper
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
+import com.github.gbandszxc.tvmediaplayer.ui.UiSettingsStore
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -106,6 +109,7 @@ class SqliteBackupManager(context: Context) {
             deleteWalFiles(target)
             verifiedCopy.copyTo(target, overwrite = true)
             FavoritesDbHelper(appContext).use { it.ensureDefaultPlaylist() }
+            BootCompletedReceiver.setEnabled(appContext, UiSettingsStore.autoResumeMode(appContext) == AutoResumeMode.BOOT)
             verifiedCopy.delete()
             BackupOperationResult(BackupOperationStatus.SUCCESS, source)
         }.getOrElse { ex ->

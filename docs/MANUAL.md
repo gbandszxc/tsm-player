@@ -416,3 +416,12 @@ v3 已在 MuMu 走查：根目录（中性底）、Apple 目录列表、播放�
 6. **播放页交互（P1）**：服务与播放页通过进程内 `SmbPlaybackRecoveryStatus`（`StateFlow<SmbPlaybackRecoveryState>`）同步 Idle / Reconnecting / Recovered / GaveUp 状态。播放页 `onStart` 后收集该流，仅对当前曲目匹配的状态显示右上角既有样式的轻提示（重连中 / 已恢复 / 重连未恢复已暂停，中英文文案已同步），重连期间播放按钮保持暂停图标，按 OK 主动 `pause()` 取消自动恢复，不抢焦点、不用系统 Toast。
 7. **测试**：新增 `SmbRetryableErrorPolicyTest`、`SmbLoadErrorHandlingPolicyTest`、`SmbPrefetchBufferTest`、`SmbPlaybackRecoveryCoordinatorTest`，覆盖错误分类白名单、指数退避封顶与时间窗口、网络恢复事件加速、预读异常不假报 EOF、重开流续读、协调器退避/手动暂停取消/超预算放弃。注意尚未在真实物理路由器上做断网重启实测。
 
+## 自动续播（2026-12-26，Issue #2）
+
+- 入口为“设置 → 播放设置 → 其它 → 自动续播”，默认关闭。关闭“记忆上次播放”会同时清空快照、关闭自动续播并还原接收器的默认禁用状态。设置写入主库，应用内恢复备份后同步开机接收器。交互规范见根目录 `DESIGN.md`。
+- “打开应用时”仅处理桌面 Launcher / Leanback Launcher 新建的首页，排除页面重建、最近任务恢复和播放页定位。“设备开机时（实验性）”只处理 `BOOT_COMPLETED`，不监听亮屏和待机唤醒，不主动打开界面，不调节系统音量。
+- 只新增普通权限 `RECEIVE_BOOT_COMPLETED`。仅开机模式通过 `PackageManager` 启用 `BootCompletedReceiver`。收到广播时限定开机后 10 分钟内，按系统启动次数去重，旧设备用估算开机时间兜底。启用该模式及从桌面进入时也标记当前启动，抑制补发广播。
+- 当前 targetSdk 34。运行系统与 targetSdk 均达到 35 时，按 [Android 开机前台服务限制](https://developer.android.com/about/versions/15/behavior-changes-15#fgs-boot-completed) 禁用开机选项。部分电视盒子还需在系统设置中允许自启动。若系统支持开机启动指定应用，可改用“打开应用时”。
+- `PlaybackService` 在检查睡眠定时前执行同一进程只清一次的旧定时清理。开机先启动媒体前台服务，等待时使用与 Media3 相同的通知 ID，显式注册会话，出声后沿用既有媒体通知及音频焦点策略。
+- `AutoResumeAttempt` 和手动继续播放共用 `LastPlaybackResumeBuilder`，自动路径只接受浏览器支持的本地和 SMB 音频队列。等待本地文件可读或 SMB 恢复的总上限为 90 秒，首次播放成功后沿用正常重连策略。已有队列不被覆盖，暂停、换曲后自动任务让出控制。超时清理临时队列并停止服务，保留上次快照。
+- 有效播放中每 30 秒按 URI 与索引核对并单独更新进度。完整队列在切歌等既有时机保存。测试见 `AutoResumeTest`，真实设备验收需重启后确认停留桌面、只播放一次、断开 NAS 超时不再出声、待机唤醒不触发。

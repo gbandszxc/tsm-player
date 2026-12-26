@@ -353,4 +353,14 @@
     <string name="playback_network_reconnecting">网络连接中断，正在自动重连…</string>
     <string name="playback_network_recovered">网络已恢复，继续播放</string>
     <string name="playback_network_reconnect_failed">网络连接未恢复，已暂停</string>
+    <string name="settings_auto_resume">自动续播</string>
+    <string name="settings_auto_resume_selected">%1$s（当前）</string>
+    <string name="settings_auto_resume_desc">自动恢复上次的音频队列和进度</string>
+    <string name="settings_auto_resume_requires_memory">请先开启「记忆上次播放」</string>
+    <string name="settings_auto_resume_off">关闭</string>
+    <string name="settings_auto_resume_app">打开应用时</string>
+    <string name="settings_auto_resume_boot">设备开机时（实验性）</string>
+    <string name="settings_auto_resume_hint">开机后仅在后台播放，部分设备需在系统设置中允许自启动。音源未就绪时最多等待 90 秒。</string>
+    <string name="settings_auto_resume_unavailable">此设备无法启用开机续播，可选择「打开应用时」</string>
+    <string name="playback_resuming">正在恢复上次播放…</string>
 </resources>

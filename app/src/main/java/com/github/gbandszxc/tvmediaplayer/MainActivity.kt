@@ -3,6 +3,9 @@ package com.github.gbandszxc.tvmediaplayer
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
+import com.github.gbandszxc.tvmediaplayer.playback.PlaybackService
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackLocationResolver
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepDeviceController
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepTimerStartup
@@ -22,6 +25,16 @@ class MainActivity : BaseActivity() {
         setContentView(R.layout.activity_main)
         UiSettingsApplier.applyAll(this)
         if (savedInstanceState == null) {
+            if (intent.action == Intent.ACTION_MAIN && isTaskRoot &&
+                (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)) &&
+                intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+            ) {
+                when (UiSettingsStore.autoResumeMode(this)) {
+                    AutoResumeMode.APP -> PlaybackService.requestAutoResume(this, AutoResumeMode.APP)
+                    AutoResumeMode.BOOT -> BootCompletedReceiver.markCurrentBoot(this)
+                    AutoResumeMode.OFF -> Unit
+                }
+            }
             supportFragmentManager.beginTransaction()
                 .replace(R.id.root_container, TvBrowseFragment())
                 .commitNow()

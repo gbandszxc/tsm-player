@@ -38,6 +38,8 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.github.gbandszxc.tvmediaplayer.favorites.FavoritesDbHelper
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
 import com.github.gbandszxc.tvmediaplayer.playback.LastPlaybackStore
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackArtworkCache
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackLyricsCache
@@ -190,6 +192,16 @@ class SettingsActivity : BaseActivity() {
                                 Toast.LENGTH_SHORT
                             ).show()
                             rebuildCurrentCategory(moveFocusToDetail = false)
+                        },
+                        SettingsItem(
+                            title = getString(R.string.settings_auto_resume),
+                            descriptionProvider = {
+                                getString(if (UiSettingsStore.rememberLastPlayback(this)) R.string.settings_auto_resume_desc
+                                    else R.string.settings_auto_resume_requires_memory)
+                            },
+                            valueProvider = { autoResumeLabel(UiSettingsStore.autoResumeMode(this)) },
+                        ) {
+                            showAutoResumeDialog()
                         }
                     )
                 }
@@ -879,6 +891,47 @@ class SettingsActivity : BaseActivity() {
                 marginEnd = resources.getDimensionPixelSize(R.dimen.ui_space_md)
             }
         }
+
+    private fun autoResumeLabel(mode: AutoResumeMode): String = getString(
+        when (mode) {
+            AutoResumeMode.OFF -> R.string.settings_auto_resume_off
+            AutoResumeMode.APP -> R.string.settings_auto_resume_app
+            AutoResumeMode.BOOT -> R.string.settings_auto_resume_boot
+        }
+    )
+
+    private fun showAutoResumeDialog() {
+        if (!UiSettingsStore.rememberLastPlayback(this)) {
+            Toast.makeText(this, R.string.settings_auto_resume_requires_memory, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val current = UiSettingsStore.autoResumeMode(this)
+        val bootSupported = BootCompletedReceiver.isSupported(this)
+        modalCoordinator.showListModal(
+            ListModalSpec(
+                sectionLabel = getString(R.string.settings_category_playback),
+                title = getString(R.string.settings_auto_resume),
+                message = getString(if (bootSupported) R.string.settings_auto_resume_hint
+                    else R.string.settings_auto_resume_unavailable),
+                rows = AutoResumeMode.entries.map { mode ->
+                    ModalListRow(
+                        key = mode.name,
+                        label = if (mode == current) getString(R.string.settings_auto_resume_selected, autoResumeLabel(mode))
+                            else autoResumeLabel(mode),
+                        enabled = mode != current && (mode != AutoResumeMode.BOOT || bootSupported),
+                        dismissOnClick = true,
+                        onClick = {
+                            if (UiSettingsStore.setAutoResumeMode(this, mode)) {
+                                rebuildCurrentCategory(moveFocusToDetail = false)
+                            } else {
+                                Toast.makeText(this, R.string.settings_auto_resume_unavailable, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                },
+            )
+        )
+    }
 
     private fun showLanguageDialog() {
         val current = UiSettingsStore.appLanguage(this)

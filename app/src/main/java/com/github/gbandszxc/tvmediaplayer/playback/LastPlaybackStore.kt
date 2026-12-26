@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.github.gbandszxc.tvmediaplayer.data.db.AppSettingsDbStore
 import com.github.gbandszxc.tvmediaplayer.domain.model.SmbConfig
+import com.github.gbandszxc.tvmediaplayer.ui.UiSettingsStore
 import org.json.JSONArray
 
 object LastPlaybackStore {
@@ -14,6 +15,7 @@ object LastPlaybackStore {
     private const val KEY_QUEUE_IDS = "queue_media_ids"
     private const val KEY_INDEX = "current_index"
     private const val KEY_POSITION_MS = "position_ms"
+    private const val KEY_CURRENT_URI = "current_uri"
     private const val KEY_TITLE = "current_title"
     private const val KEY_ARTIST = "current_artist"
     private const val KEY_ALBUM_TITLE = "current_album_title"
@@ -109,9 +111,12 @@ object LastPlaybackStore {
     fun save(context: Context, snapshot: Snapshot) {
         val db = db(context)
         db.inTransaction {
+            // 服务异步保存时，用户可能已关闭记忆并清空记录。
+            if (!UiSettingsStore.rememberLastPlayback(context)) return@inTransaction
             db.putString(dbKey(KEY_QUEUE_URIS), JSONArray(snapshot.queueUris).toString())
             db.putString(dbKey(KEY_QUEUE_IDS), JSONArray(snapshot.queueMediaIds).toString())
             db.putInt(dbKey(KEY_INDEX), snapshot.currentIndex)
+            putNullable(db, dbKey(KEY_CURRENT_URI), snapshot.queueUris.getOrNull(snapshot.currentIndex))
             db.putLong(dbKey(KEY_POSITION_MS), snapshot.positionMs)
             db.putString(dbKey(KEY_TITLE), snapshot.title)
             db.putString(dbKey(KEY_ARTIST), snapshot.artist)
@@ -136,6 +141,16 @@ object LastPlaybackStore {
                 db.putString(dbKey(KEY_SOURCE_PASSWORD), snapshot.sourceConfig.password)
                 db.putBoolean(dbKey(KEY_SOURCE_GUEST), snapshot.sourceConfig.guest)
                 db.putBoolean(dbKey(KEY_SOURCE_SMB1), snapshot.sourceConfig.smb1Enabled)
+            }
+        }
+    }
+
+    // 和完整快照在同一事务内核对目标，防止切歌或清空记录后旧进度写回。
+    fun saveProgress(context: Context, uri: String, index: Int, positionMs: Long) {
+        val db = db(context)
+        db.inTransaction {
+            if (db.getInt(dbKey(KEY_INDEX)) == index && db.getString(dbKey(KEY_CURRENT_URI)) == uri) {
+                db.putLong(dbKey(KEY_POSITION_MS), positionMs.coerceAtLeast(0))
             }
         }
     }
@@ -175,6 +190,7 @@ object LastPlaybackStore {
     }
 
     fun clear(context: Context) {
+        prefs(context).edit().clear().apply()
         db(context).removePrefix(DB_PREFIX)
     }
 

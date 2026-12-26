@@ -1,7 +1,15 @@
 package com.github.gbandszxc.tvmediaplayer.playback
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,13 +18,16 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.github.gbandszxc.tvmediaplayer.R
 import com.github.gbandszxc.tvmediaplayer.history.PlayHistoryRepository
 import com.github.gbandszxc.tvmediaplayer.history.PlayHistoryTrackFactory
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepAppExitController
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepDeviceController
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepTimerManager
+import com.github.gbandszxc.tvmediaplayer.sleep.SleepTimerStartup
 import com.github.gbandszxc.tvmediaplayer.sleep.SleepTimerStore
 import com.github.gbandszxc.tvmediaplayer.ui.PlaybackActivity
 import com.github.gbandszxc.tvmediaplayer.ui.UiSettingsStore
@@ -28,6 +39,7 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PlaybackService : MediaSessionService() {
 
@@ -39,6 +51,8 @@ class PlaybackService : MediaSessionService() {
     private var recoveryCoordinator: SmbPlaybackRecoveryCoordinator? = null
     private var loadErrorHandlingPolicy: SmbLoadErrorHandlingPolicy? = null
     private var readyStabilityJob: Job? = null
+    private var progressJob: Job? = null
+    private var autoResume: AutoResumeAttempt? = null
     private lateinit var sleepTimerManager: SleepTimerManager
     private lateinit var sleepDeviceController: SleepDeviceController
     private val playHistoryRepository by lazy { PlayHistoryRepository(applicationContext) }
@@ -50,8 +64,38 @@ class PlaybackService : MediaSessionService() {
     private val snapshotListener = object : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             recoveryCoordinator?.onMediaItemTransition()
+            if (autoResume?.installingQueue == true) return
+            autoResume?.relinquish()
             saveSnapshotFromPlayer()
             recordHistory(mediaItem)
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            progressJob?.cancel()
+            if (!isPlaying) return
+            val player = mediaSession?.player ?: return
+            autoResume?.let {
+                if (!it.canContinue()) {
+                    it.fail()
+                    return
+                }
+                it.relinquish()
+                saveSnapshotFromPlayer()
+                recordHistory(player.currentMediaItem)
+            }
+            progressJob = serviceScope.launch {
+                while (isActive) {
+                    delay(30_000L)
+                    val uri = player.currentMediaItem?.localConfiguration?.uri?.toString() ?: continue
+                    val index = player.currentMediaItemIndex
+                    val position = player.currentPosition
+                    withContext(Dispatchers.IO) {
+                        if (UiSettingsStore.rememberLastPlayback(this@PlaybackService)) {
+                            LastPlaybackStore.saveProgress(this@PlaybackService, uri, index, position)
+                        }
+                    }
+                }
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -68,16 +112,22 @@ class PlaybackService : MediaSessionService() {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (!playWhenReady) {
                 recoveryCoordinator?.onUserPaused()
+                autoResume?.relinquish()
             }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (autoResume != null && !SmbRetryableErrorPolicy.isRetryablePlaybackError(error)) {
+                autoResume?.fail()
+                return
+            }
             recoveryCoordinator?.onPlayerError(error)
         }
     }
 
     override fun onCreate() {
         super.onCreate()
+        SleepTimerStartup.clearActiveTimerOnProcessStart(this)
         sleepTimerManager = SleepTimerManager(SleepTimerStore(this))
         sleepDeviceController = SleepDeviceController(this)
         startSleepTimerChecker()
@@ -258,6 +308,67 @@ class PlaybackService : MediaSessionService() {
         runCatching { sleepDeviceController.sleepNow() }
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action != autoResumeAction) return super.onStartCommand(intent, flags, startId)
+        val session = requireNotNull(mediaSession)
+        val player = session.player
+        val boot = intent.getBooleanExtra(EXTRA_BOOT, false)
+        val mode = if (boot) AutoResumeMode.BOOT else AutoResumeMode.APP
+        try {
+            if (autoResume != null || player.mediaItemCount != 0) {
+                // 迟到的开机请求也必须满足前台服务启动约定，不能重置已有队列。
+                if (boot && !isPlaybackOngoing && autoResume == null) {
+                    showStartupNotification()
+                    stopStartup()
+                    onUpdateNotification(session, false)
+                }
+                return START_NOT_STICKY
+            }
+            if (boot) showStartupNotification()
+            // 开机没有界面端 MediaController 绑定，也要让 Media3 接管会话及媒体通知。
+            if (!isSessionAdded(session)) addSession(session)
+            val attempt = AutoResumeAttempt(this, player, mode) { failed ->
+                autoResume = null
+                if (failed) {
+                    recoveryCoordinator?.onUserPaused()
+                    player.pause()
+                    player.stop()
+                    player.clearMediaItems()
+                    loadErrorHandlingPolicy?.resetWindow()
+                    stopStartup()
+                }
+            }
+            autoResume = attempt
+            attempt.start(serviceScope)
+        } catch (e: RuntimeException) {
+            Log.w("PlaybackService", "Auto resume unavailable", e)
+            stopStartup()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun showStartupNotification() {
+        val channelId = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        if (Build.VERSION.SDK_INT >= 26) {
+            val manager = getSystemService(NotificationManager::class.java)
+            val name = getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID)
+            manager.createNotificationChannel(NotificationChannel(channelId, name, NotificationManager.IMPORTANCE_LOW))
+        }
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.drawable.ic_tag_music)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(getString(R.string.playback_resuming))
+            .setSilent(true)
+            .setOngoing(true)
+            .build()
+        startForeground(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID, notification)
+    }
+
+    private fun stopStartup() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -268,6 +379,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        autoResume?.relinquish()
         sleepTimerJob?.cancel()
         networkMonitorJob?.cancel()
         readyStabilityJob?.cancel()
@@ -297,6 +409,23 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        // 服务允许外部媒体控制器绑定，内部自动续播命令只接受本进程生成的 action。
+        private val autoResumeAction = java.util.UUID.randomUUID().toString()
+        private const val EXTRA_BOOT = "boot"
+
+        fun requestAutoResume(context: Context, mode: AutoResumeMode) {
+            if (mode == AutoResumeMode.OFF) return
+            val intent = Intent(context, PlaybackService::class.java)
+                .setAction(autoResumeAction)
+                .putExtra(EXTRA_BOOT, mode == AutoResumeMode.BOOT)
+            try {
+                if (mode == AutoResumeMode.BOOT) ContextCompat.startForegroundService(context, intent)
+                else context.startService(intent)
+            } catch (e: RuntimeException) {
+                Log.w("PlaybackService", "System rejected auto resume", e)
+            }
+        }
+
         private const val SLEEP_TIMER_CHECK_INTERVAL_MS = 30_000L
         private const val STABLE_PLAYBACK_RESET_DELAY_MS = 15_000L
     }
