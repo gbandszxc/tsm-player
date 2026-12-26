@@ -76,10 +76,10 @@ class PlaybackService : MediaSessionService() {
             val player = mediaSession?.player ?: return
             autoResume?.let {
                 if (!it.canContinue()) {
-                    it.fail()
+                    it.expired()
                     return
                 }
-                it.relinquish()
+                it.relinquish(AutoResumeStatus.PLAYING)
                 saveSnapshotFromPlayer()
                 recordHistory(player.currentMediaItem)
             }
@@ -316,6 +316,7 @@ class PlaybackService : MediaSessionService() {
         val mode = if (boot) AutoResumeMode.BOOT else AutoResumeMode.APP
         try {
             if (autoResume != null || player.mediaItemCount != 0) {
+                if (autoResume == null) AutoResumeStatus.EXISTING_QUEUE.record(this, mode)
                 // 迟到的开机请求也必须满足前台服务启动约定，不能重置已有队列。
                 if (boot && !isPlaybackOngoing && autoResume == null) {
                     showStartupNotification()
@@ -342,6 +343,7 @@ class PlaybackService : MediaSessionService() {
             attempt.start(serviceScope)
         } catch (e: RuntimeException) {
             Log.w("PlaybackService", "Auto resume unavailable", e)
+            AutoResumeStatus.FAILED.record(this, mode)
             stopStartup()
         }
         return START_NOT_STICKY
@@ -415,6 +417,7 @@ class PlaybackService : MediaSessionService() {
 
         fun requestAutoResume(context: Context, mode: AutoResumeMode) {
             if (mode == AutoResumeMode.OFF) return
+            AutoResumeStatus.STARTING.record(context, mode)
             val intent = Intent(context, PlaybackService::class.java)
                 .setAction(autoResumeAction)
                 .putExtra(EXTRA_BOOT, mode == AutoResumeMode.BOOT)
@@ -423,6 +426,7 @@ class PlaybackService : MediaSessionService() {
                 else context.startService(intent)
             } catch (e: RuntimeException) {
                 Log.w("PlaybackService", "System rejected auto resume", e)
+                AutoResumeStatus.BLOCKED.record(context, mode)
             }
         }
 

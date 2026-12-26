@@ -3,7 +3,9 @@ package com.github.gbandszxc.tvmediaplayer
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
 import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeStatus
 import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackService
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackLocationResolver
@@ -17,6 +19,8 @@ import com.github.gbandszxc.tvmediaplayer.ui.modal.ActionModalSpec
 import com.github.gbandszxc.tvmediaplayer.ui.modal.ModalAction
 import com.github.gbandszxc.tvmediaplayer.ui.modal.TsmModalCoordinator
 import com.github.gbandszxc.tvmediaplayer.update.AppUpdateManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : BaseActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,13 +29,10 @@ class MainActivity : BaseActivity() {
         setContentView(R.layout.activity_main)
         UiSettingsApplier.applyAll(this)
         if (savedInstanceState == null) {
-            if (intent.action == Intent.ACTION_MAIN && isTaskRoot &&
-                (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)) &&
-                intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
-            ) {
+            if (isAppLaunch(intent, isTaskRoot)) {
                 when (UiSettingsStore.autoResumeMode(this)) {
                     AutoResumeMode.APP -> PlaybackService.requestAutoResume(this, AutoResumeMode.APP)
-                    AutoResumeMode.BOOT -> BootCompletedReceiver.markCurrentBoot(this)
+                    AutoResumeMode.BOOT -> checkBootReceiver()
                     AutoResumeMode.OFF -> Unit
                 }
             }
@@ -42,6 +43,18 @@ class MainActivity : BaseActivity() {
         deliverPlaybackLocateTarget()
         if (!maybePromptSleepDeviceAdmin()) {
             AppUpdateManager.maybeCheckOnAppStart(this)
+        }
+    }
+
+    private fun checkBootReceiver() {
+        if (BootCompletedReceiver.markCurrentBoot(this)) {
+            AutoResumeStatus.NO_BROADCAST.record(this, AutoResumeMode.BOOT)
+        }
+        // 旧版本刚设置完即断电时，系统的组件状态可能没来得及持久化。
+        if (!BootCompletedReceiver.isEnabled(this)) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                UiSettingsStore.restoreBootReceiverIfNeeded(applicationContext)
+            }
         }
     }
 
@@ -87,6 +100,18 @@ class MainActivity : BaseActivity() {
 
     companion object {
         private const val EXTRA_LOCATE_TOKEN = "playback_locate_token"
+
+        // 部分电视桌面只指定首页组件，省略 Launcher 类别，甚至不传 action。
+        internal fun isAppLaunch(intent: Intent, taskRoot: Boolean): Boolean {
+            if (!taskRoot || intent.hasExtra(EXTRA_LOCATE_TOKEN) || intent.data != null ||
+                intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            ) return false
+            if (intent.action != null && intent.action != Intent.ACTION_MAIN) return false
+            return intent.hasCategory(Intent.CATEGORY_LAUNCHER) ||
+                intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) ||
+                (intent.component?.className == MainActivity::class.java.name &&
+                    intent.categories.orEmpty().all { it == Intent.CATEGORY_DEFAULT })
+        }
 
         /**
          * MainActivity 是 exported 组件，SMB 连接（含密码）不再放入 intent extras，

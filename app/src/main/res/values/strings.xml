@@ -363,4 +363,17 @@
     <string name="settings_auto_resume_hint">开机后仅在后台播放，部分设备需在系统设置中允许自启动。音源未就绪时最多等待 90 秒。</string>
     <string name="settings_auto_resume_unavailable">此设备无法启用开机续播，可选择「打开应用时」</string>
     <string name="playback_resuming">正在恢复上次播放…</string>
+    <string name="resume_waiting_app">等待下次从桌面打开应用。</string>
+    <string name="resume_waiting_boot">等待下次完整开机，待机唤醒不会触发。</string>
+    <string name="resume_no_broadcast">本次开机后，打开应用前未收到开机广播。请检查系统自启动权限。</string>
+    <string name="resume_late_boot">收到开机广播时已超过 10 分钟，已跳过。</string>
+    <string name="resume_starting">已请求续播，尚未确认播放。</string>
+    <string name="resume_blocked">系统未允许启动，请检查自启动和后台运行权限。</string>
+    <string name="resume_no_record">未找到播放记录，请先播放一首歌。</string>
+    <string name="resume_invalid_queue">上次队列或音源信息不符合自动续播条件。</string>
+    <string name="resume_existing_queue">已有播放队列，已跳过续播。</string>
+    <string name="resume_timeout">90 秒内未能播放，请检查网络或存储设备。</string>
+    <string name="resume_interrupted">上次续播已中断。</string>
+    <string name="resume_failed">上次续播失败，请检查音源并尝试手动继续播放。</string>
+    <string name="resume_playing">上次自动续播成功。</string>
 </resources>

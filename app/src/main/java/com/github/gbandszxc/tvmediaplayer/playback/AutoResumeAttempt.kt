@@ -35,9 +35,9 @@ internal class AutoResumeAttempt(
         job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val snapshot = withContext(io) { LastPlaybackStore.load(context) }
-                    ?: return@launch fail()
+                    ?: return@launch fail(AutoResumeStatus.NO_RECORD)
                 val request = withContext(io) { LastPlaybackResumeBuilder.forAutoResume(snapshot) }
-                    ?: return@launch fail()
+                    ?: return@launch fail(AutoResumeStatus.INVALID_QUEUE)
                 val uri = request.mediaItems[request.startIndex].localConfiguration?.uri ?: return@launch fail()
                 if (uri.scheme == "file") {
                     val file = File(requireNotNull(uri.path))
@@ -46,7 +46,7 @@ internal class AutoResumeAttempt(
                     }
                 }
                 if (player.mediaItemCount != 0) return@launch relinquish()
-                if (!canContinue()) return@launch fail()
+                if (!canContinue()) return@launch expired()
 
                 installingQueue = true
                 try {
@@ -57,7 +57,7 @@ internal class AutoResumeAttempt(
 
                 // SMB 由现有加载策略和恢复协调器重试，外层统一限制首次出声前的等待。
                 while (canContinue()) waitForNextCheck()
-                fail()
+                expired()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -72,12 +72,16 @@ internal class AutoResumeAttempt(
 
     fun canContinue(): Boolean = nowMs() < deadline && UiSettingsStore.autoResumeMode(context) == mode
 
-    fun relinquish() {
+    fun relinquish(status: AutoResumeStatus = AutoResumeStatus.INTERRUPTED) {
+        status.record(context, mode)
         job?.cancel()
         onFinished(false)
     }
 
-    fun fail() {
+    fun expired() = fail(if (nowMs() >= deadline) AutoResumeStatus.TIMEOUT else AutoResumeStatus.INTERRUPTED)
+
+    fun fail(status: AutoResumeStatus = AutoResumeStatus.FAILED) {
+        status.record(context, mode)
         job?.cancel()
         onFinished(true)
     }

@@ -39,6 +39,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.github.gbandszxc.tvmediaplayer.favorites.FavoritesDbHelper
 import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeStatus
 import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
 import com.github.gbandszxc.tvmediaplayer.playback.LastPlaybackStore
 import com.github.gbandszxc.tvmediaplayer.playback.PlaybackArtworkCache
@@ -911,8 +912,14 @@ class SettingsActivity : BaseActivity() {
             ListModalSpec(
                 sectionLabel = getString(R.string.settings_category_playback),
                 title = getString(R.string.settings_auto_resume),
-                message = getString(if (bootSupported) R.string.settings_auto_resume_hint
-                    else R.string.settings_auto_resume_unavailable),
+                message = buildString {
+                    append(getString(if (bootSupported) R.string.settings_auto_resume_hint
+                        else R.string.settings_auto_resume_unavailable))
+                    if (current != AutoResumeMode.OFF) {
+                        append('\n')
+                        append(getString(AutoResumeStatus.latest(this@SettingsActivity, current).message))
+                    }
+                },
                 rows = AutoResumeMode.entries.map { mode ->
                     ModalListRow(
                         key = mode.name,
@@ -921,10 +928,15 @@ class SettingsActivity : BaseActivity() {
                         enabled = mode != current && (mode != AutoResumeMode.BOOT || bootSupported),
                         dismissOnClick = true,
                         onClick = {
-                            if (UiSettingsStore.setAutoResumeMode(this, mode)) {
-                                rebuildCurrentCategory(moveFocusToDetail = false)
-                            } else {
-                                Toast.makeText(this, R.string.settings_auto_resume_unavailable, Toast.LENGTH_SHORT).show()
+                            lifecycleScope.launch {
+                                val saved = withContext(Dispatchers.IO) {
+                                    UiSettingsStore.setAutoResumeMode(applicationContext, mode)
+                                }
+                                if (saved) {
+                                    rebuildCurrentCategory(moveFocusToDetail = false)
+                                } else {
+                                    Toast.makeText(this@SettingsActivity, R.string.settings_auto_resume_unavailable, Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                     )

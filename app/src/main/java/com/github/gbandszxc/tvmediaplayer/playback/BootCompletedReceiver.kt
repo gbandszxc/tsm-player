@@ -17,9 +17,16 @@ enum class AutoResumeMode { OFF, APP, BOOT }
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED || !isSupported(context)) return
-        if (SystemClock.elapsedRealtime() > BOOT_WINDOW_MS) return
         if (UiSettingsStore.autoResumeMode(context) != AutoResumeMode.BOOT) return
-        if (!markCurrentBoot(context) || !LastPlaybackStore.hasSnapshot(context)) return
+        if (!markCurrentBoot(context)) return
+        if (SystemClock.elapsedRealtime() > BOOT_WINDOW_MS) {
+            AutoResumeStatus.LATE_BOOT.record(context, AutoResumeMode.BOOT)
+            return
+        }
+        if (!LastPlaybackStore.hasSnapshot(context)) {
+            AutoResumeStatus.NO_RECORD.record(context, AutoResumeMode.BOOT)
+            return
+        }
         PlaybackService.requestAutoResume(context, AutoResumeMode.BOOT)
     }
 
@@ -29,6 +36,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
         fun isSupported(context: Context): Boolean =
             Build.VERSION.SDK_INT < 35 || context.applicationInfo.targetSdkVersion < 35
 
+        fun isEnabled(context: Context): Boolean =
+            context.packageManager.getComponentEnabledSetting(ComponentName(context, BootCompletedReceiver::class.java)) ==
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+
         fun setEnabled(context: Context, enabled: Boolean): Boolean {
             if (enabled && !isSupported(context)) return false
             if (enabled) markCurrentBoot(context)
@@ -37,7 +48,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     ComponentName(context, BootCompletedReceiver::class.java),
                     if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                     else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
-                    PackageManager.DONT_KILL_APP,
+                    // 默认异步写入，用户切换后立即断电可能丢失接收器的启用状态。
+                    if (enabled && Build.VERSION.SDK_INT >= 30) {
+                        PackageManager.DONT_KILL_APP or PackageManager.SYNCHRONOUS
+                    } else PackageManager.DONT_KILL_APP,
                 )
                 true
             } catch (e: RuntimeException) {

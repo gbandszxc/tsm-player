@@ -419,7 +419,9 @@ v3 已在 MuMu 走查：根目录（中性底）、Apple 目录列表、播放�
 ## 自动续播（2026-12-26，Issue #2）
 
 - 入口为“设置 → 播放设置 → 其它 → 自动续播”，默认关闭。关闭“记忆上次播放”会同时清空快照、关闭自动续播并还原接收器的默认禁用状态。设置写入主库，应用内恢复备份后同步开机接收器。交互规范见根目录 `DESIGN.md`。
-- “打开应用时”仅处理桌面 Launcher / Leanback Launcher 新建的首页，排除页面重建、最近任务恢复和播放页定位。“设备开机时（实验性）”只处理 `BOOT_COMPLETED`，不监听亮屏和待机唤醒，不主动打开界面，不调节系统音量。
+- “打开应用时”处理桌面 Launcher / Leanback Launcher 新建的首页，也接受电视桌面直接启动首页组件（省略类别、只有 DEFAULT 或未传 action）。仍要求新建任务根页面，排除页面重建、最近任务恢复、带数据的请求和播放页定位。“设备开机时（实验性）”只处理 `BOOT_COMPLETED`，不监听亮屏和待机唤醒，不主动打开界面，不调节系统音量。
+- 电视调试无需连接 ADB。手动播放后选定一种模式，重新启动应用或完整重启设备，再打开“自动续播”弹窗查看结果。`AutoResumeStatus` 只按模式保存状态，不记录曲目、路径或登录信息。若显示打开应用前未收到广播，在电视管家中检查自启动权限，测试前不要强行停止应用。若显示超时，检查开机后网络与音源何时可用。
+- Android 11 起，启用开机接收器时在后台线程使用 [PackageManager.SYNCHRONOUS](https://developer.android.com/reference/android/content/pm/PackageManager#SYNCHRONOUS) 落盘，避免设置后立即重启丢失启用状态。若旧版本已选开机续播但接收器丢失，启动首页时重新启用，下一次完整开机生效。
 - 只新增普通权限 `RECEIVE_BOOT_COMPLETED`。仅开机模式通过 `PackageManager` 启用 `BootCompletedReceiver`。收到广播时限定开机后 10 分钟内，按系统启动次数去重，旧设备用估算开机时间兜底。启用该模式及从桌面进入时也标记当前启动，抑制补发广播。
 - 当前 targetSdk 34。运行系统与 targetSdk 均达到 35 时，按 [Android 开机前台服务限制](https://developer.android.com/about/versions/15/behavior-changes-15#fgs-boot-completed) 禁用开机选项。部分电视盒子还需在系统设置中允许自启动。若系统支持开机启动指定应用，可改用“打开应用时”。
 - `PlaybackService` 在检查睡眠定时前执行同一进程只清一次的旧定时清理。开机先启动媒体前台服务，等待时使用与 Media3 相同的通知 ID，显式注册会话，出声后沿用既有媒体通知及音频焦点策略。

@@ -363,4 +363,17 @@
     <string name="settings_auto_resume_hint">Playback starts in the background at boot. Some devices require auto-start permission in system settings. The player waits up to 90 seconds for the source.</string>
     <string name="settings_auto_resume_unavailable">Boot playback is unavailable. Choose On app launch instead.</string>
     <string name="playback_resuming">Resuming playback…</string>
+    <string name="resume_waiting_app">Waiting for the next launch from the home screen.</string>
+    <string name="resume_waiting_boot">Waiting for a full boot. Waking from standby does not count.</string>
+    <string name="resume_no_broadcast">No boot broadcast before app launch. Check system auto-start permission.</string>
+    <string name="resume_late_boot">Skipped because the boot broadcast arrived more than 10 minutes after startup.</string>
+    <string name="resume_starting">Resume requested. Playback has not been confirmed.</string>
+    <string name="resume_blocked">Startup blocked. Check auto-start and background permissions.</string>
+    <string name="resume_no_record">No saved playback. Play a track first.</string>
+    <string name="resume_invalid_queue">The saved queue or source does not qualify for auto resume.</string>
+    <string name="resume_existing_queue">Skipped because a queue already exists.</string>
+    <string name="resume_timeout">Playback timed out after 90 seconds. Check the network or storage.</string>
+    <string name="resume_interrupted">The last resume attempt was interrupted.</string>
+    <string name="resume_failed">Resume failed. Check the source and try resuming manually.</string>
+    <string name="resume_playing">The last auto resume succeeded.</string>
 </resources>

@@ -3,6 +3,7 @@ package com.github.gbandszxc.tvmediaplayer.ui
 import android.content.Context
 import com.github.gbandszxc.tvmediaplayer.data.db.AppSettingsDbStore
 import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeMode
+import com.github.gbandszxc.tvmediaplayer.playback.AutoResumeStatus
 import com.github.gbandszxc.tvmediaplayer.playback.BootCompletedReceiver
 
 object UiSettingsStore {
@@ -102,6 +103,7 @@ object UiSettingsStore {
             ?: true
     }
 
+    @Synchronized
     fun setRememberLastPlayback(context: Context, enabled: Boolean) {
         val settings = db(context)
         settings.inTransaction {
@@ -117,10 +119,25 @@ object UiSettingsStore {
         return AutoResumeMode.entries.firstOrNull { it.name == value } ?: AutoResumeMode.OFF
     }
 
+    @Synchronized
+    internal fun restoreBootReceiverIfNeeded(context: Context) {
+        if (autoResumeMode(context) == AutoResumeMode.BOOT && !BootCompletedReceiver.isEnabled(context)) {
+            if (!BootCompletedReceiver.setEnabled(context, true)) {
+                AutoResumeStatus.BLOCKED.record(context, AutoResumeMode.BOOT)
+            }
+        }
+    }
+
+    @Synchronized
     fun setAutoResumeMode(context: Context, mode: AutoResumeMode): Boolean {
         if (mode != AutoResumeMode.OFF && !rememberLastPlayback(context)) return false
         if (!BootCompletedReceiver.setEnabled(context, mode == AutoResumeMode.BOOT)) return false
         db(context).putString(dbKey(KEY_AUTO_RESUME), mode.name)
+        when (mode) {
+            AutoResumeMode.BOOT -> AutoResumeStatus.WAITING_BOOT.record(context, mode)
+            AutoResumeMode.APP -> AutoResumeStatus.WAITING_APP.record(context, mode)
+            AutoResumeMode.OFF -> Unit
+        }
         return true
     }
 
